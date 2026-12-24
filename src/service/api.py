@@ -1,12 +1,14 @@
-"""Aplicación FastAPI con fallback LLM, circuit breaker, /health, /metrics y enjambre."""
+"""Aplicación FastAPI con fallback LLM, circuit breaker, /health, /metrics, enjambre y LIGO DSI."""
 
 from __future__ import annotations
 
 import os
 
+import numpy as np
 from fastapi import FastAPI, HTTPException, Response
 from pydantic import BaseModel, Field
 
+from chem_bio_meta.ligo_dsi_analyzer import DEFAULT_LAMBDA_DUST, compute_log_periodic_spectrum
 from service.agent_swarm import run_multiscale_swarm_pipeline
 from service.metrics import MetricsRegistry
 from service.providers import (
@@ -33,6 +35,16 @@ class SwarmRequest(BaseModel):
     predicted_wep_eta: float = Field(default=0.0, ge=0.0)
 
 
+class LigoDsiRequest(BaseModel):
+    strain: list[float] = Field(..., min_length=64, max_length=262144)
+    sample_rate_hz: float = Field(default=4096.0, gt=0.0)
+    f_min_hz: float = Field(default=20.0, gt=0.0)
+    f_max_hz: float = Field(default=2000.0, gt=0.0)
+    lambda_ratio: float = Field(default=DEFAULT_LAMBDA_DUST, gt=1.0)
+    f0_hz: float = Field(default=20.0, gt=0.0)
+    event_name: str = Field(default="custom_strain", min_length=1, max_length=128)
+
+
 def create_app(router: FallbackRouter | None = None) -> FastAPI:
     metrics = router.metrics if router is not None else MetricsRegistry()
     active_router = router or FallbackRouter(
@@ -47,8 +59,11 @@ def create_app(router: FallbackRouter | None = None) -> FastAPI:
 
     application = FastAPI(
         title="Proyecto Cuántico-Multiescala API",
-        version="0.2.0",
-        description="Servicio FastAPI con fallback, circuit breaker, métricas Prometheus y enjambre multiescala.",
+        version="0.3.0",
+        description=(
+            "Servicio FastAPI con fallback, circuit breaker, métricas Prometheus, "
+            "enjambre multiescala y validación LIGO DSI (lambda=210)."
+        ),
     )
     application.state.router = active_router
     application.state.metrics = metrics
@@ -92,6 +107,23 @@ def create_app(router: FallbackRouter | None = None) -> FastAPI:
             f_purcell_target=req.f_purcell_target,
             predicted_wep_eta=req.predicted_wep_eta,
         )
+
+    @application.post("/v1/ligo/analyze-dsi")
+    def analyze_ligo_dsi(req: LigoDsiRequest) -> dict[str, object]:
+        metrics.inc_agent_run("ligo_dsi_analysis")
+        try:
+            result = compute_log_periodic_spectrum(
+                strain=np.asarray(req.strain, dtype=np.float64),
+                sample_rate_hz=req.sample_rate_hz,
+                f_min_hz=req.f_min_hz,
+                f_max_hz=req.f_max_hz,
+                lambda_ratio=req.lambda_ratio,
+                f0_hz=req.f0_hz,
+            )
+            result["event_name"] = req.event_name
+            return result
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     return application
 
