@@ -76,14 +76,14 @@ def reaction_diffusion_step_1d(
     dx_m: float,
     dt_s: float,
 ) -> np.ndarray:
-    """Paso explícito 1D de reacción-difusión con condición de Neumann nula [MODELO]."""
+    """Paso explícito 1D de reacción-difusión (volúmenes finitos, flujo nulo en bordes) [MODELO]."""
     if diffusivity_m2_s < 0.0 or dx_m <= 0.0 or dt_s <= 0.0:
         raise ValueError("Parámetros espaciales/temporales inválidos.")
     if diffusivity_m2_s * dt_s / (dx_m**2) > 0.5:
         raise ValueError("Paso dt_s viola estabilidad CFL (D*dt/dx^2 <= 0.5).")
     laplacian = np.zeros_like(conc_mol_m3, dtype=np.float64)
     laplacian[1:-1] = (conc_mol_m3[2:] - 2.0 * conc_mol_m3[1:-1] + conc_mol_m3[:-2]) / (dx_m**2)
-    laplacian[0] = 2.0 * (conc_mol_m3[1] - conc_mol_m3[0]) / (dx_m**2)
-    laplacian[-1] = 2.0 * (conc_mol_m3[-2] - conc_mol_m3[-1]) / (dx_m**2)
+    laplacian[0] = (conc_mol_m3[1] - conc_mol_m3[0]) / (dx_m**2)
+    laplacian[-1] = (conc_mol_m3[-2] - conc_mol_m3[-1]) / (dx_m**2)
     updated = conc_mol_m3 + dt_s * (diffusivity_m2_s * laplacian + reaction_rate_mol_m3_s)
     return np.maximum(updated, 0.0)
