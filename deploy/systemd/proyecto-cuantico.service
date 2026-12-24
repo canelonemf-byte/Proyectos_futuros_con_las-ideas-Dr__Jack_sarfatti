@@ -1,0 +1,16 @@
+[Unit]
+Description=Proyecto Cuantico-Multiescala FastAPI Service
+After=network.target
+
+[Service]
+Type=simple
+User=www-data
+WorkingDirectory=/opt/proyecto-cuantico-multiescala
+EnvironmentFile=/opt/proyecto-cuantico-multiescala/.env
+Environment="PYTHONPATH=/opt/proyecto-cuantico-multiescala/src"
+ExecStart=/opt/proyecto-cuantico-multiescala/.venv/bin/uvicorn service.api:app --host 0.0.0.0 --port 8000
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

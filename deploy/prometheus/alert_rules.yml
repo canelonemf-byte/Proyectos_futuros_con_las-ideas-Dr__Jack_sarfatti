@@ -1,0 +1,29 @@
+groups:
+  - name: proyecto_cuantico_alerts
+    rules:
+      - alert: ApiServiceDown
+        expr: up{job="proyecto_cuantico_api"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Servicio FastAPI caído"
+          description: "El endpoint /metrics de proyecto-cuantico-api no responde."
+
+      - alert: ProviderCircuitBreakerOpen
+        expr: circuit_breaker_state == 2
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Circuit breaker abierto para proveedor {{ $labels.provider }}"
+          description: "El proveedor {{ $labels.provider }} acumuló fallos y fue aislado."
+
+      - alert: HighProviderErrorRate
+        expr: rate(llm_errors_total[5m]) > 0.1
+        for: 3m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Tasa elevada de errores en {{ $labels.provider }}"
+          description: "Errores sostenidos en el enrutador LLM."
