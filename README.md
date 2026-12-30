@@ -38,3 +38,8 @@ PYTHONPATH=src python -m unittest discover -s tests -v
 # Arranque local del servicio FastAPI:
 PYTHONPATH=src uvicorn service.api:app --host 0.0.0.0 --port 8000
 ```
+
+## Atribución al Dr. Jack Sarfatti y Autoría
+
+- **Atribución de ideas de base:** Las ideas y propuestas teóricas de partida relacionadas con metamateriales, métricas efectivas y física especulativa referenciadas en este repositorio (por ejemplo, en `src/chem_bio_meta/ligo_dsi_analyzer.py`) pertenecen al **Dr. Jack Sarfatti** y se citan exclusivamente como hipótesis de trabajo (`[HIPÓTESIS]` / `E0`). Ver [NOTICE.md](NOTICE.md).
+- **Autoría del código y documentación propia:** Lázaro López Paz, El Prat de Llobregat, Barcelona, España, con asistencia de inteligencia artificial (investigador independiente, sin afiliación institucional). ORCID: [0000-0001-8601-1963](https://orcid.org/0000-0001-8601-1963).
