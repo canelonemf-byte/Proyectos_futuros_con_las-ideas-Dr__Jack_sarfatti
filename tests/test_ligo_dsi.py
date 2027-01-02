@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -114,6 +117,18 @@ class TestLigoDsiAnalyzer(unittest.TestCase):
         metrics_resp = client.get("/metrics")
         self.assertEqual(metrics_resp.status_code, 200)
         self.assertIn('agent_swarm_runs_total{workflow="ligo_dsi_analysis"} 2', metrics_resp.text)
+
+    def test_cli_benchmark_execution(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        proc = subprocess.run(
+            [sys.executable, str(root / "scripts" / "analyze_ligo_cli.py"), "--benchmark"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        data = json.loads(proc.stdout)
+        self.assertFalse(data["benchmark_white_noise"]["detection_5sigma"])
+        self.assertTrue(data["benchmark_injected_dsi"]["detection_5sigma"])
 
 
 if __name__ == "__main__":

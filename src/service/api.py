@@ -1,4 +1,4 @@
-"""Aplicación FastAPI con fallback LLM, circuit breaker, /health, /metrics, enjambre y LIGO DSI."""
+"""Aplicación FastAPI con fallback LLM, circuit breaker, /health, /metrics, enjambre, PVLAS, metamateriales y LIGO DSI."""
 
 from __future__ import annotations
 
@@ -9,6 +9,11 @@ from fastapi import FastAPI, HTTPException, Response
 from pydantic import BaseModel, Field
 
 from chem_bio_meta.ligo_dsi_analyzer import DEFAULT_LAMBDA_DUST, compute_log_periodic_spectrum
+from chem_bio_meta.spectral_and_bounds import (
+    DEFAULT_PVLAS_EPSILON_DUCCION,
+    drude_lorentz_metamaterial_sweep,
+    evaluate_pvlas_birefringence_test,
+)
 from service.agent_swarm import run_multiscale_swarm_pipeline
 from service.metrics import MetricsRegistry
 from service.providers import (
@@ -45,6 +50,22 @@ class LigoDsiRequest(BaseModel):
     event_name: str = Field(default="custom_strain", min_length=1, max_length=128)
 
 
+class PvlasBoundsRequest(BaseModel):
+    delta_theta_qed_rad: float = Field(..., gt=0.0)
+    epsilon_duccion: float = Field(default=DEFAULT_PVLAS_EPSILON_DUCCION)
+    measured_relative_uncertainty: float | None = Field(default=None, gt=0.0)
+    magnetic_field_t: float = Field(default=5.0, gt=0.0)
+
+
+class MetamaterialSweepRequest(BaseModel):
+    freq_min_hz: float = Field(default=1.0e13, gt=0.0)
+    freq_max_hz: float = Field(default=5.0e14, gt=0.0)
+    n_points: int = Field(default=64, ge=4, le=1024)
+    eps_inf: float = Field(default=2.25, gt=0.0)
+    omega_p_rad_s: float = Field(default=1.0e15, ge=0.0)
+    gamma_d_rad_s: float = Field(default=1.0e13, gt=0.0)
+
+
 def create_app(router: FallbackRouter | None = None) -> FastAPI:
     metrics = router.metrics if router is not None else MetricsRegistry()
     active_router = router or FallbackRouter(
@@ -59,10 +80,10 @@ def create_app(router: FallbackRouter | None = None) -> FastAPI:
 
     application = FastAPI(
         title="Proyecto Cuántico-Multiescala API",
-        version="0.3.0",
+        version="0.4.0",
         description=(
             "Servicio FastAPI con fallback, circuit breaker, métricas Prometheus, "
-            "enjambre multiescala y validación LIGO DSI (lambda=210)."
+            "enjambre multiescala, cotas PVLAS, barrido Drude-Lorentz y validación LIGO DSI (lambda=210)."
         ),
     )
     application.state.router = active_router
@@ -73,6 +94,7 @@ def create_app(router: FallbackRouter | None = None) -> FastAPI:
         breakers = {name: cb.snapshot() for name, cb in active_router.breakers.items()}
         return {
             "status": "ok",
+            "version": "0.4.0",
             "quantum_backend_mode": os.getenv("QUANTUM_BACKEND_MODE", "simulator"),
             "providers": breakers,
         }
@@ -122,6 +144,35 @@ def create_app(router: FallbackRouter | None = None) -> FastAPI:
             )
             result["event_name"] = req.event_name
             return result
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @application.post("/v1/bounds/pvlas")
+    def check_pvlas_bounds(req: PvlasBoundsRequest) -> dict[str, object]:
+        metrics.inc_agent_run("pvlas_bounds_check")
+        try:
+            return evaluate_pvlas_birefringence_test(
+                delta_theta_qed_rad=req.delta_theta_qed_rad,
+                epsilon_duccion=req.epsilon_duccion,
+                measured_relative_uncertainty=req.measured_relative_uncertainty,
+                magnetic_field_t=req.magnetic_field_t,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @application.post("/v1/metamaterials/sweep")
+    def sweep_metamaterial(req: MetamaterialSweepRequest) -> dict[str, object]:
+        metrics.inc_agent_run("metamaterial_sweep")
+        if req.freq_max_hz <= req.freq_min_hz:
+            raise HTTPException(status_code=400, detail="freq_max_hz debe ser > freq_min_hz.")
+        freqs = np.linspace(req.freq_min_hz, req.freq_max_hz, req.n_points)
+        try:
+            return drude_lorentz_metamaterial_sweep(
+                freqs_hz=freqs,
+                eps_inf=req.eps_inf,
+                omega_p_rad_s=req.omega_p_rad_s,
+                gamma_d_rad_s=req.gamma_d_rad_s,
+            )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 

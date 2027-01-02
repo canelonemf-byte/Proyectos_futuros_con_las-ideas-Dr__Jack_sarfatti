@@ -1,4 +1,4 @@
-"""Pruebas de dispersión espectral, cotas experimentales, circuit breaker y FastAPI."""
+"""Pruebas de dispersión espectral, cotas experimentales (MICROSCOPE/PVLAS), circuit breaker y FastAPI."""
 
 from __future__ import annotations
 
@@ -10,7 +10,9 @@ from fastapi.testclient import TestClient
 from chem_bio_meta.spectral_and_bounds import (
     check_microscope_wep_compatibility,
     complex_refractive_index_and_phase_velocity,
+    drude_lorentz_metamaterial_sweep,
     drude_lorentz_permittivity,
+    evaluate_pvlas_birefringence_test,
     log_periodic_spectral_check,
 )
 from service.api import create_app
@@ -47,6 +49,29 @@ class TestSpectralAndService(unittest.TestCase):
         self.assertTrue(np.all(np.imag(n_complex) >= 0.0))
         self.assertTrue(np.all(np.isfinite(v_ph)))
 
+    def test_metamaterial_sweep_passivity_and_pvlas_bounds(self) -> None:
+        freqs = np.linspace(1.0e13, 3.0e14, 32)
+        sweep = drude_lorentz_metamaterial_sweep(freqs_hz=freqs)
+        self.assertEqual(sweep["n_points"], 32)
+        self.assertTrue(sweep["passive_causal"])
+        self.assertGreaterEqual(sweep["max_absorption_m_inv"], 0.0)
+
+        pvlas_low = evaluate_pvlas_birefringence_test(
+            delta_theta_qed_rad=1.0e-11,
+            epsilon_duccion=1.0e-9,
+            measured_relative_uncertainty=1.0e-3,
+        )
+        self.assertFalse(pvlas_low["resolvable_5sigma"])
+        self.assertEqual(pvlas_low["status"], "NO_RESOLUBLE_BAJO_SENSIBILIDAD_ACTUAL")
+
+        pvlas_high = evaluate_pvlas_birefringence_test(
+            delta_theta_qed_rad=1.0e-11,
+            epsilon_duccion=1.0e-9,
+            measured_relative_uncertainty=1.0e-10,
+        )
+        self.assertTrue(pvlas_high["resolvable_5sigma"])
+        self.assertEqual(pvlas_high["status"], "RESOLUBLE_A_5SIGMA")
+
     def test_microscope_wep_bounds_and_spectral_fft(self) -> None:
         ok_res = check_microscope_wep_compatibility(1.0e-16)
         bad_res = check_microscope_wep_compatibility(1.0e-12)
@@ -82,7 +107,7 @@ class TestSpectralAndService(unittest.TestCase):
         cb.record_success()
         self.assertEqual(cb.state, CircuitState.CLOSED)
 
-    def test_fastapi_health_fallback_metrics_and_agents(self) -> None:
+    def test_fastapi_health_fallback_metrics_agents_pvlas_and_sweep(self) -> None:
         router = FallbackRouter(
             providers=[
                 _AlwaysFailProvider("agsgpt_lora"),
@@ -96,8 +121,8 @@ class TestSpectralAndService(unittest.TestCase):
         health = client.get("/health")
         self.assertEqual(health.status_code, 200)
         self.assertEqual(health.json()["status"], "ok")
+        self.assertEqual(health.json()["version"], "0.4.0")
 
-        # Dos peticiones: en la segunda se abre el circuit breaker de los proveedores fallidos
         r1 = client.post("/v1/generate", json={"prompt": "Verificar fallback multiescala"})
         r2 = client.post("/v1/generate", json={"prompt": "Segunda llamada abre circuito"})
         self.assertEqual(r1.status_code, 200)
@@ -113,12 +138,27 @@ class TestSpectralAndService(unittest.TestCase):
         self.assertTrue(payload["agents"]["ALGMATH-04"]["converged"])
         self.assertEqual(payload["agents"]["BOT-GITHUB-05"]["precommit_status"], "PASS")
 
+        pvlas_resp = client.post(
+            "/v1/bounds/pvlas",
+            json={"delta_theta_qed_rad": 1.0e-11, "epsilon_duccion": 1.0e-9, "measured_relative_uncertainty": 1.0e-3},
+        )
+        self.assertEqual(pvlas_resp.status_code, 200)
+        self.assertFalse(pvlas_resp.json()["resolvable_5sigma"])
+
+        sweep_resp = client.post(
+            "/v1/metamaterials/sweep",
+            json={"freq_min_hz": 1.0e13, "freq_max_hz": 3.0e14, "n_points": 16},
+        )
+        self.assertEqual(sweep_resp.status_code, 200)
+        self.assertTrue(sweep_resp.json()["passive_causal"])
+
         metrics_resp = client.get("/metrics")
         self.assertEqual(metrics_resp.status_code, 200)
         text = metrics_resp.text
         self.assertIn("llm_requests_total", text)
         self.assertIn('circuit_breaker_state{provider="openai"} 2', text)
-        self.assertIn("agent_swarm_runs_total", text)
+        self.assertIn('agent_swarm_runs_total{workflow="pvlas_bounds_check"} 1', text)
+        self.assertIn('agent_swarm_runs_total{workflow="metamaterial_sweep"} 1', text)
 
 
 if __name__ == "__main__":
