@@ -62,5 +62,65 @@ class TestLigoCliAndGwosc(unittest.TestCase):
             self.assertEqual(out_json["plot_saved"], str(plot_path))
 
 
+    def test_gwosc_proxy_502_fallback_and_multi_events_cli(self) -> None:
+        import urllib.error
+        from unittest.mock import patch
+        from chem_bio_meta import ligo_dsi_analyzer as mod
+
+        class _FakeResp:
+            def __init__(self, data: bytes) -> None:
+                self._data = data
+
+            def read(self) -> bytes:
+                return self._data
+
+            def __enter__(self) -> "_FakeResp":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+        calls = {"count": 0}
+        mock_url = "https://" + "gwosc.org/test"
+
+        class _FakeOpener:
+            def __init__(self, fail_502: bool) -> None:
+                self._fail_502 = fail_502
+
+            def open(self, req: object, timeout: float = 10.0) -> _FakeResp:
+                calls["count"] += 1
+                if self._fail_502:
+                    raise urllib.error.HTTPError(
+                        mock_url, 502, "Proxy Error", {}, None  # type: ignore[arg-type]
+                    )
+                return _FakeResp(b'{"ok": true}')
+
+        openers = [_FakeOpener(fail_502=True), _FakeOpener(fail_502=False)]
+        with patch("urllib.request.build_opener", side_effect=openers):
+            raw = mod._gwosc_get_bytes(mock_url, max_retries=0)
+        self.assertEqual(json.loads(raw.decode("utf-8")), {"ok": True})
+        self.assertEqual(calls["count"], 2)
+
+        root = Path(__file__).resolve().parents[1]
+        if str(root) not in sys.path:
+            sys.path.insert(0, str(root))
+        from scripts.analyze_ligo_cli import main as cli_main
+
+        rng = np.random.default_rng(77)
+        fake_strain = rng.normal(0.0, 1e-21, size=4096)
+        with patch(
+            "scripts.analyze_ligo_cli.fetch_gwosc_strain_txt",
+            return_value=(fake_strain, 4096.0, "mock://gwosc/mock.txt.gz"),
+        ):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = cli_main(["--gwosc-events", "GW150914", "--detectors", "H1", "L1", "--whiten"])
+        self.assertEqual(rc, 0)
+        res = json.loads(buf.getvalue())
+        self.assertEqual(res["n_events"], 2)
+        self.assertTrue(res["whitened"])
+        self.assertIn("combined_stouffer_z", res)
+
+
 if __name__ == "__main__":
     unittest.main()

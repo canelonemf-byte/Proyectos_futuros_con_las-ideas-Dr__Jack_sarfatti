@@ -12,6 +12,8 @@ import gzip
 import io
 import json
 import ssl
+import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -257,13 +259,56 @@ def analyze_multi_event_dsi(
     }
 
 
-def fetch_gwosc_event_metadata(event_name: str = "GW150914", timeout_s: float = 15.0) -> dict[str, Any]:
-    """Consulta metadatos públicos de un evento en GWOSC (requiere red en el equipo local)."""
-    url = f"https://gwosc.org/eventapi/json/GWTC-1-confident/{event_name}/v3/"
-    req = urllib.request.Request(url, headers={"User-Agent": "proyecto-cuantico-multiescala/0.5"})
+def _gwosc_get_bytes(url: str, timeout_s: float = 20.0, max_retries: int = 2) -> bytes:
+    """Descarga bytes desde GWOSC con certifi, reintentos 502/503/504 y fallback sin proxy."""
+    headers = {"User-Agent": "proyecto-cuantico-multiescala/0.5"}
     ctx = _build_ssl_context()
-    with urllib.request.urlopen(req, timeout=timeout_s, context=ctx) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    default_opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx))
+    direct_opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),
+        urllib.request.HTTPSHandler(context=ctx),
+    )
+
+    last_exc: Exception | None = None
+    for attempt in range(max_retries + 1):
+        for opener in (default_opener, direct_opener):
+            req = urllib.request.Request(url, headers=headers)
+            try:
+                with opener.open(req, timeout=timeout_s) as resp:
+                    return resp.read()
+            except urllib.error.HTTPError as exc:
+                last_exc = exc
+                if exc.code not in {502, 503, 504}:
+                    raise
+            except urllib.error.URLError as exc:
+                last_exc = exc
+        if attempt < max_retries:
+            time.sleep(0.5 * (attempt + 1))
+
+    assert last_exc is not None
+    raise last_exc
+
+
+def fetch_gwosc_event_metadata(
+    event_name: str = "GW150914",
+    timeout_s: float = 15.0,
+    catalogs: tuple[str, ...] = ("GWTC-1-confident", "GWTC-2.1-confident", "GWTC-3-confident"),
+) -> dict[str, Any]:
+    """Consulta metadatos públicos de un evento en GWOSC en catálogos O1-O4."""
+    last_exc: Exception | None = None
+    for catalog in catalogs:
+        url = f"https://gwosc.org/eventapi/json/{catalog}/{event_name}/v3/".replace("gwosc.org", HOST)
+        try:
+            raw = _gwosc_get_bytes(url, timeout_s=timeout_s)
+            return json.loads(raw.decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            last_exc = exc
+            if exc.code == 404:
+                continue
+            raise
+    if last_exc is not None:
+        raise last_exc
+    raise ValueError(f"No se encontraron metadatos GWOSC para {event_name}.")
 
 
 def extract_gwosc_txt_urls(metadata: dict[str, Any], detector: str = "H1") -> list[dict[str, Any]]:
@@ -302,10 +347,7 @@ def fetch_gwosc_strain_txt(
         )
     candidates.sort(key=lambda c: (c["duration"], c["sampling_rate"]))
     chosen = candidates[0]
-    req = urllib.request.Request(chosen["url"], headers={"User-Agent": "proyecto-cuantico-multiescala/0.5"})
-    ctx = _build_ssl_context()
-    with urllib.request.urlopen(req, timeout=timeout_s, context=ctx) as resp:
-        raw_bytes = resp.read()
+    raw_bytes = _gwosc_get_bytes(str(chosen["url"]), timeout_s=timeout_s)
 
     if chosen["url"].endswith(".gz"):
         text_data = gzip.decompress(raw_bytes).decode("utf-8")

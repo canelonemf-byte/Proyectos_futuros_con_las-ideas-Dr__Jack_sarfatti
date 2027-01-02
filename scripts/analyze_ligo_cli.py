@@ -109,7 +109,20 @@ def main(argv: list[str] | None = None) -> int:
         help="Múltiples archivos de strain para combinación estadística Stouffer.",
     )
     parser.add_argument("--gwosc-event", type=str, help="Evento público GWOSC (ej. GW150914) para descargar y analizar.")
+    parser.add_argument(
+        "--gwosc-events",
+        nargs="+",
+        type=str,
+        help="Lista de eventos públicos GWOSC para análisis multi-evento Stouffer.",
+    )
     parser.add_argument("--detector", type=str, default="H1", help="Detector LIGO/Virgo (H1, L1, V1).")
+    parser.add_argument(
+        "--detectors",
+        nargs="+",
+        type=str,
+        default=["H1", "L1"],
+        help="Detectores para --gwosc-events (por defecto H1 L1).",
+    )
     parser.add_argument("--sample-rate", type=float, default=4096.0, help="Frecuencia de muestreo [Hz].")
     parser.add_argument("--lambda-ratio", type=float, default=210.0, help="Razón de escala discreta.")
     parser.add_argument("--f-min", type=float, default=20.0, help="Frecuencia mínima [Hz].")
@@ -138,6 +151,30 @@ def main(argv: list[str] | None = None) -> int:
             )
         multi_res = analyze_multi_event_dsi(
             events=events,
+            f_min_hz=args.f_min,
+            f_max_hz=args.f_max,
+            lambda_ratio=args.lambda_ratio,
+            whiten=args.whiten,
+        )
+        print(json.dumps(multi_res, indent=2, ensure_ascii=False))
+        return 0
+
+    if args.gwosc_events:
+        gw_events: list[dict[str, Any]] = []
+        for ev_name in args.gwosc_events:
+            for det in args.detectors:
+                strain, fs, src_url = fetch_gwosc_strain_txt(event_name=ev_name, detector=det)
+                gw_events.append(
+                    {
+                        "event_name": ev_name,
+                        "detector": det,
+                        "gwosc_url": src_url,
+                        "strain": strain,
+                        "sample_rate_hz": fs,
+                    }
+                )
+        multi_res = analyze_multi_event_dsi(
+            events=gw_events,
             f_min_hz=args.f_min,
             f_max_hz=args.f_max,
             lambda_ratio=args.lambda_ratio,
