@@ -118,6 +118,14 @@ class TestLigoCliAndGwosc(unittest.TestCase):
         self.assertEqual(rc, 0)
         res = json.loads(buf.getvalue())
         self.assertEqual(res["n_events"], 2)
+
+        with patch(
+            "chem_bio_meta.ligo_dsi_analyzer._gwosc_get_bytes",
+            return_value=b'{"events": {"GW150914-v3": {"strain": []}}}',
+        ) as mock_get:
+            meta = mod.fetch_gwosc_event_metadata("GW150914")
+        self.assertIn("GW150914-v3", meta["events"])
+        self.assertIn("GWTC-1-confident/GW150914/v3/", mock_get.call_args[0][0])
         self.assertTrue(res["whitened"])
         self.assertIn("combined_stouffer_z", res)
 

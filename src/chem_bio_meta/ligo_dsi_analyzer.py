@@ -297,7 +297,7 @@ def fetch_gwosc_event_metadata(
     """Consulta metadatos públicos de un evento en GWOSC en catálogos O1-O4."""
     last_exc: Exception | None = None
     for catalog in catalogs:
-        url = f"https://gwosc.org/eventapi/json/{catalog}/{event_name}/v3/".replace("gwosc.org", HOST)
+        url = f"https://gwosc.org/eventapi/json/{catalog}/{event_name}/v3/"
         try:
             raw = _gwosc_get_bytes(url, timeout_s=timeout_s)
             return json.loads(raw.decode("utf-8"))
