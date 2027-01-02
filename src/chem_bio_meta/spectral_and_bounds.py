@@ -124,6 +124,52 @@ def drude_lorentz_metamaterial_sweep(
     }
 
 
+def calibrate_enz_parameters(
+    target_freq_hz: float,
+    eps_inf: float = 2.25,
+    loss_ratio: float = 0.01,
+) -> dict[str, Any]:
+    """Calibra analíticamente (omega_p, gamma_d) para ubicar el cruce ENZ en target_freq_hz [MODELO].
+
+    Condición de cruce Epsilon-Near-Zero:
+      Re(eps(omega)) = eps_inf - omega_p^2 / (omega^2 + gamma_d^2) = 0
+      => omega_p = omega_target * sqrt(eps_inf * (1 + loss_ratio^2))
+    """
+    if target_freq_hz <= 0.0:
+        raise ValueError("target_freq_hz debe ser > 0 Hz.")
+    if eps_inf <= 0.0:
+        raise ValueError("eps_inf debe ser > 0.")
+    if loss_ratio <= 0.0 or loss_ratio >= 1.0:
+        raise ValueError("loss_ratio (gamma_d / omega_target) debe estar en (0, 1).")
+
+    omega_target = 2.0 * np.pi * float(target_freq_hz)
+    gamma_d = float(loss_ratio) * omega_target
+    omega_p = omega_target * float(np.sqrt(float(eps_inf) * (1.0 + float(loss_ratio) ** 2)))
+
+    eps_at_target = drude_lorentz_permittivity(
+        omega_rad_s=np.array([omega_target], dtype=np.float64),
+        eps_inf=eps_inf,
+        omega_p_rad_s=omega_p,
+        gamma_d_rad_s=gamma_d,
+    )
+    n_causal, v_ph = complex_refractive_index_and_phase_velocity(eps_at_target)
+
+    return {
+        "target_freq_hz": float(target_freq_hz),
+        "target_wavelength_um": float(C_VACUUM_M_S / float(target_freq_hz) * 1.0e6),
+        "eps_inf": float(eps_inf),
+        "loss_ratio": float(loss_ratio),
+        "omega_p_rad_s": float(omega_p),
+        "gamma_d_rad_s": float(gamma_d),
+        "eps_real_at_target": float(np.real(eps_at_target[0])),
+        "eps_imag_at_target": float(np.imag(eps_at_target[0])),
+        "n_real_at_target": float(np.real(n_causal[0])),
+        "v_ph_over_c_at_target": float(v_ph[0] / C_VACUUM_M_S),
+        "passive_causal": bool(np.imag(eps_at_target[0]) >= 0.0 and np.imag(n_causal[0]) >= 0.0),
+        "evidence_level": "MODELO_CALIBRACION_ENZ",
+    }
+
+
 def check_microscope_wep_compatibility(predicted_eta: float) -> dict[str, object]:
     """Evalúa si una violación predicha del WEP es compatible con MICROSCOPE [HECHO]."""
     if predicted_eta < 0.0:

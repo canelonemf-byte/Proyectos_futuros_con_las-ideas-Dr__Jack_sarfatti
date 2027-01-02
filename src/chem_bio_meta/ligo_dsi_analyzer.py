@@ -1,8 +1,8 @@
 """Análisis de Invariancia de Escala Discreta (DSI) para datos públicos de LIGO (O1-O4).
 
 Nivel de evidencia:
-- [HECHO]: Transformada de Fourier en ventanas (FFT) y ajuste espectral en escala logarítmica.
-- [MODELO]: Protocolo de detección log-periódica con razón característica lambda = 210.
+- [HECHO]: Transformada de Fourier en ventanas (FFT), estimación PSD Welch y blanqueado espectral.
+- [MODELO]: Protocolo de detección log-periódica con razón característica lambda = 210 y combinación multi-evento (Stouffer).
 - [HIPOTESIS]: Presencia de modulación log-periódica en ondas gravitacionales (DUST vs. RG/Sarfatti).
 """
 
@@ -11,6 +11,7 @@ from __future__ import annotations
 import gzip
 import io
 import json
+import ssl
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -20,6 +21,67 @@ import numpy as np
 
 DEFAULT_LAMBDA_DUST: float = 210.0  # [HIPOTESIS] Razón característica predicha por DUST
 SIGMA_THRESHOLD: float = 5.0      # [HECHO] Criterio estadístico estándar > 5 sigma
+
+
+def _build_ssl_context() -> ssl.SSLContext | None:
+    """Construye contexto SSL usando certifi si está disponible (útil en Windows)."""
+    try:
+        import certifi
+
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        return None
+
+
+def whiten_strain_psd(
+    strain: np.ndarray,
+    sample_rate_hz: float,
+    fft_length_s: float = 2.0,
+) -> np.ndarray:
+    """Blanquea una serie temporal dividiendo su espectro por sqrt(PSD) (método Welch) [HECHO].
+
+    Reduce el sesgo de la curva de ruido sísmico/térmico y líneas instrumentales en LIGO.
+    """
+    sig = np.asarray(strain, dtype=np.float64)
+    if sig.ndim != 1 or sig.size < 64:
+        raise ValueError("La serie 'strain' debe ser 1D con al menos 64 muestras.")
+    if sample_rate_hz <= 0.0:
+        raise ValueError("sample_rate_hz debe ser > 0.")
+
+    sig_zero = sig - np.mean(sig)
+    seg_len = min(sig_zero.size, max(64, int(round(fft_length_s * sample_rate_hz))))
+    if seg_len % 2 != 0:
+        seg_len -= 1
+    step = max(1, seg_len // 2)
+    window = np.hanning(seg_len)
+    win_norm = float(np.sum(window**2))
+
+    segments: list[np.ndarray] = []
+    for start in range(0, sig_zero.size - seg_len + 1, step):
+        seg = sig_zero[start : start + seg_len] * window
+        segments.append(np.abs(np.fft.rfft(seg)) ** 2)
+
+    if not segments:
+        seg = sig_zero * np.hanning(sig_zero.size)
+        psd_seg = (np.abs(np.fft.rfft(seg)) ** 2) / max(float(np.sum(np.hanning(sig_zero.size) ** 2)), 1e-30)
+        freqs_seg = np.fft.rfftfreq(sig_zero.size, d=1.0 / sample_rate_hz)
+    else:
+        psd_seg = np.mean(segments, axis=0) / max(win_norm, 1e-30)
+        freqs_seg = np.fft.rfftfreq(seg_len, d=1.0 / sample_rate_hz)
+
+    freqs_full = np.fft.rfftfreq(sig_zero.size, d=1.0 / sample_rate_hz)
+    psd_interp = np.interp(freqs_full, freqs_seg, psd_seg)
+    floor = 1e-30 * max(float(np.median(psd_interp)), 1.0)
+    asd = np.sqrt(np.maximum(psd_interp, floor))
+
+    full_fft = np.fft.rfft(sig_zero)
+    whitened_fft = full_fft / asd
+    whitened = np.fft.irfft(whitened_fft, n=sig_zero.size)
+
+    std_w = float(np.std(whitened))
+    if std_w > 0.0:
+        whitened = whitened / std_w
+    return whitened
 
 
 def compute_log_periodic_spectrum(
@@ -32,15 +94,17 @@ def compute_log_periodic_spectrum(
     n_harmonics: int = 3,
     n_scan: int = 120,
     include_scan_profile: bool = False,
+    whiten: bool = False,
 ) -> dict[str, Any]:
     """Analiza residuos espectrales log-log buscando modulación log-periódica [MODELO/HIPOTESIS].
 
     Protocolo:
-    1. Calcula el espectro de potencia |rfft(strain * hann)|^2 en [f_min_hz, f_max_hz].
-    2. Remuestrea el espectro en una malla uniforme en ln(f) para evitar sesgo hacia altas frecuencias.
-    3. Remueve la tendencia de ley de potencias en (ln f, ln P) mediante ajuste lineal.
-    4. Proyecta el residuo normalizado sobre la base log-periódica exp(-2*pi*i*k*ln(f/f0)/ln(lambda)).
-    5. Evalúa el z-score empírico frente al fondo del periodograma en frecuencia logarítmica.
+    1. (Opcional) Blanquea la serie por su PSD Welch si `whiten=True`.
+    2. Calcula el espectro de potencia |rfft(strain * hann)|^2 en [f_min_hz, f_max_hz].
+    3. Remuestrea el espectro en una malla uniforme en ln(f) para evitar sesgo hacia altas frecuencias.
+    4. Remueve la tendencia de ley de potencias en (ln f, ln P) mediante ajuste lineal.
+    5. Proyecta el residuo normalizado sobre la base log-periódica exp(-2*pi*i*k*ln(f/f0)/ln(lambda)).
+    6. Evalúa el z-score empírico frente al fondo del periodograma en frecuencia logarítmica.
     """
     sig = np.asarray(strain, dtype=np.float64)
     if sig.ndim != 1 or sig.size < 64:
@@ -53,6 +117,9 @@ def compute_log_periodic_spectrum(
         raise ValueError("Se requiere lambda_ratio > 1.0 y f0_hz > 0.")
     if n_harmonics < 1:
         raise ValueError("n_harmonics debe ser >= 1.")
+
+    if whiten:
+        sig = whiten_strain_psd(sig, sample_rate_hz=sample_rate_hz)
 
     detrended = sig - np.mean(sig)
     window = np.hanning(sig.size)
@@ -122,6 +189,7 @@ def compute_log_periodic_spectrum(
         "sample_rate_hz": float(sample_rate_hz),
         "f_min_hz": float(f_min_hz),
         "f_max_hz": float(eff_max),
+        "whitened": bool(whiten),
         "fundamental_power": target_power,
         "harmonic_powers": harmonic_powers,
         "background_mean_power": bg_mean,
@@ -138,11 +206,63 @@ def compute_log_periodic_spectrum(
     return result
 
 
+def analyze_multi_event_dsi(
+    events: list[dict[str, Any]],
+    f_min_hz: float = 20.0,
+    f_max_hz: float = 2000.0,
+    lambda_ratio: float = DEFAULT_LAMBDA_DUST,
+    f0_hz: float = 20.0,
+    whiten: bool = True,
+) -> dict[str, Any]:
+    """Combina estadísticamente múltiples eventos/detectores (H1, L1, V1) vía Stouffer [MODELO]."""
+    if not events:
+        raise ValueError("Se requiere al menos un evento para el análisis multi-evento.")
+
+    per_event: list[dict[str, Any]] = []
+    z_scores: list[float] = []
+    for idx, ev in enumerate(events):
+        res = compute_log_periodic_spectrum(
+            strain=np.asarray(ev["strain"], dtype=np.float64),
+            sample_rate_hz=float(ev.get("sample_rate_hz", 4096.0)),
+            f_min_hz=f_min_hz,
+            f_max_hz=f_max_hz,
+            lambda_ratio=lambda_ratio,
+            f0_hz=f0_hz,
+            whiten=bool(ev.get("whiten", whiten)),
+        )
+        res["event_name"] = str(ev.get("event_name", f"event_{idx + 1}"))
+        res["detector"] = str(ev.get("detector", "UNKNOWN"))
+        per_event.append(res)
+        z_scores.append(float(res["dsi_z_score"]))
+
+    n_events = len(z_scores)
+    combined_z = float(np.sum(z_scores) / np.sqrt(n_events))
+    detection_5sigma = bool(combined_z >= SIGMA_THRESHOLD)
+    verdict = (
+        "CANDIDATE_MULTI_EVENT_DSI"
+        if detection_5sigma
+        else "NO_MULTI_EVENT_DSI_CONSISTENT_WITH_GR"
+    )
+
+    return {
+        "n_events": n_events,
+        "lambda_ratio": float(lambda_ratio),
+        "whitened": bool(whiten),
+        "combined_stouffer_z": combined_z,
+        "sigma_threshold": SIGMA_THRESHOLD,
+        "detection_5sigma": detection_5sigma,
+        "distinction_verdict": verdict,
+        "events": per_event,
+        "evidence_level": "HIPOTESIS_TEST_OBSERVACIONAL_MULTI_EVENTO",
+    }
+
+
 def fetch_gwosc_event_metadata(event_name: str = "GW150914", timeout_s: float = 15.0) -> dict[str, Any]:
     """Consulta metadatos públicos de un evento en GWOSC (requiere red en el equipo local)."""
     url = f"https://gwosc.org/eventapi/json/GWTC-1-confident/{event_name}/v3/"
-    req = urllib.request.Request(url, headers={"User-Agent": "proyecto-cuantico-multiescala/0.4"})
-    with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+    req = urllib.request.Request(url, headers={"User-Agent": "proyecto-cuantico-multiescala/0.5"})
+    ctx = _build_ssl_context()
+    with urllib.request.urlopen(req, timeout=timeout_s, context=ctx) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
@@ -180,11 +300,11 @@ def fetch_gwosc_strain_txt(
         raise ValueError(
             f"No se encontraron archivos .txt/.txt.gz para {event_name} ({detector}) en GWOSC."
         )
-    # Priorizar archivos más ligeros (duración mínima, ej. 32 s a 4096 Hz)
     candidates.sort(key=lambda c: (c["duration"], c["sampling_rate"]))
     chosen = candidates[0]
-    req = urllib.request.Request(chosen["url"], headers={"User-Agent": "proyecto-cuantico-multiescala/0.4"})
-    with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+    req = urllib.request.Request(chosen["url"], headers={"User-Agent": "proyecto-cuantico-multiescala/0.5"})
+    ctx = _build_ssl_context()
+    with urllib.request.urlopen(req, timeout=timeout_s, context=ctx) as resp:
         raw_bytes = resp.read()
 
     if chosen["url"].endswith(".gz"):

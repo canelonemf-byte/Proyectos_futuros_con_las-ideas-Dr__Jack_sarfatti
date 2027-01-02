@@ -8,6 +8,7 @@ import numpy as np
 from fastapi.testclient import TestClient
 
 from chem_bio_meta.spectral_and_bounds import (
+    calibrate_enz_parameters,
     check_microscope_wep_compatibility,
     complex_refractive_index_and_phase_velocity,
     drude_lorentz_metamaterial_sweep,
@@ -121,7 +122,7 @@ class TestSpectralAndService(unittest.TestCase):
         health = client.get("/health")
         self.assertEqual(health.status_code, 200)
         self.assertEqual(health.json()["status"], "ok")
-        self.assertEqual(health.json()["version"], "0.4.0")
+        self.assertEqual(health.json()["version"], "0.5.0")
 
         r1 = client.post("/v1/generate", json={"prompt": "Verificar fallback multiescala"})
         r2 = client.post("/v1/generate", json={"prompt": "Segunda llamada abre circuito"})
@@ -160,6 +161,22 @@ class TestSpectralAndService(unittest.TestCase):
         self.assertIn('agent_swarm_runs_total{workflow="pvlas_bounds_check"} 1', text)
         self.assertIn('agent_swarm_runs_total{workflow="metamaterial_sweep"} 1', text)
 
+
+    def test_calibrate_enz_parameters_and_endpoint(self) -> None:
+        cal = calibrate_enz_parameters(target_freq_hz=1.934e14, eps_inf=2.25, loss_ratio=0.01)
+        self.assertTrue(cal["passive_causal"])
+        self.assertAlmostEqual(cal["eps_real_at_target"], 0.0, places=9)
+        self.assertGreater(cal["v_ph_over_c_at_target"], 1.0)
+
+        client = TestClient(create_app())
+        resp = client.post(
+            "/v1/metamaterials/calibrate-enz",
+            json={"target_freq_hz": 1.934e14, "eps_inf": 2.25, "loss_ratio": 0.01},
+        )
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        self.assertAlmostEqual(body["eps_real_at_target"], 0.0, places=9)
+        self.assertEqual(body["evidence_level"], "MODELO_CALIBRACION_ENZ")
 
 if __name__ == "__main__":
     unittest.main()

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "proyecto-cuantico-multiescala"
-version = "0.4.0"
+version = "0.5.0"
 description = "Marco científico y de simulación multiescala con servicio FastAPI resiliente, circuit breaker, cotas MICROSCOPE/PVLAS, analizador LIGO DSI y observabilidad Prometheus."
 readme = "README.md"
 requires-python = ">=3.10"

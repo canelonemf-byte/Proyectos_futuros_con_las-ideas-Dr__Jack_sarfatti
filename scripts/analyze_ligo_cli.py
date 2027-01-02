@@ -2,8 +2,9 @@
 
 Uso:
   PYTHONPATH=src python scripts/analyze_ligo_cli.py --benchmark
-  PYTHONPATH=src python scripts/analyze_ligo_cli.py --file ruta/a/strain.npz --sample-rate 4096
-  PYTHONPATH=src python scripts/analyze_ligo_cli.py --gwosc-event GW150914 --detector H1 --plot-out gw150914_dsi.png
+  PYTHONPATH=src python scripts/analyze_ligo_cli.py --file ruta/a/strain.npz --sample-rate 4096 --whiten
+  PYTHONPATH=src python scripts/analyze_ligo_cli.py --multi-files h1.txt.gz l1.txt.gz --whiten
+  PYTHONPATH=src python scripts/analyze_ligo_cli.py --gwosc-event GW150914 --detector H1 --whiten --plot-out gw150914_dsi.png
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from chem_bio_meta.ligo_dsi_analyzer import (  # noqa: E402
+    analyze_multi_event_dsi,
     compute_log_periodic_spectrum,
     fetch_gwosc_strain_txt,
     load_strain_from_file,
@@ -100,12 +102,19 @@ def run_benchmark(sample_rate_hz: float = 4096.0, lambda_ratio: float = 210.0) -
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Analizador LIGO DSI (lambda=210) en línea de comandos.")
     parser.add_argument("--file", type=str, help="Archivo .npz, .npy, .txt.gz o .csv/.txt con serie strain.")
+    parser.add_argument(
+        "--multi-files",
+        nargs="+",
+        type=str,
+        help="Múltiples archivos de strain para combinación estadística Stouffer.",
+    )
     parser.add_argument("--gwosc-event", type=str, help="Evento público GWOSC (ej. GW150914) para descargar y analizar.")
     parser.add_argument("--detector", type=str, default="H1", help="Detector LIGO/Virgo (H1, L1, V1).")
     parser.add_argument("--sample-rate", type=float, default=4096.0, help="Frecuencia de muestreo [Hz].")
     parser.add_argument("--lambda-ratio", type=float, default=210.0, help="Razón de escala discreta.")
     parser.add_argument("--f-min", type=float, default=20.0, help="Frecuencia mínima [Hz].")
     parser.add_argument("--f-max", type=float, default=2000.0, help="Frecuencia máxima [Hz].")
+    parser.add_argument("--whiten", action="store_true", help="Aplica blanqueado espectral por PSD Welch antes de la FFT.")
     parser.add_argument("--plot-out", type=str, help="Ruta opcional PNG para guardar el periodograma log-periódico.")
     parser.add_argument("--benchmark", action="store_true", help="Ejecuta benchmark sintético de control.")
     args = parser.parse_args(argv)
@@ -113,6 +122,28 @@ def main(argv: list[str] | None = None) -> int:
     if args.benchmark:
         report = run_benchmark(sample_rate_hz=args.sample_rate, lambda_ratio=args.lambda_ratio)
         print(json.dumps(report, indent=2, ensure_ascii=False))
+        return 0
+
+    if args.multi_files:
+        events: list[dict[str, Any]] = []
+        for fpath in args.multi_files:
+            strain, fs = load_strain_from_file(fpath, default_sample_rate_hz=args.sample_rate)
+            events.append(
+                {
+                    "event_name": Path(fpath).name,
+                    "detector": args.detector,
+                    "strain": strain,
+                    "sample_rate_hz": fs,
+                }
+            )
+        multi_res = analyze_multi_event_dsi(
+            events=events,
+            f_min_hz=args.f_min,
+            f_max_hz=args.f_max,
+            lambda_ratio=args.lambda_ratio,
+            whiten=args.whiten,
+        )
+        print(json.dumps(multi_res, indent=2, ensure_ascii=False))
         return 0
 
     source_label = ""
@@ -128,7 +159,7 @@ def main(argv: list[str] | None = None) -> int:
         source_label = Path(args.file).name
         extra_meta = {"file": args.file}
     else:
-        parser.error("Debes especificar --file <ruta>, --gwosc-event <evento> o --benchmark.")
+        parser.error("Debes especificar --file <ruta>, --multi-files ..., --gwosc-event <evento> o --benchmark.")
         return 2
 
     result = compute_log_periodic_spectrum(
@@ -138,6 +169,7 @@ def main(argv: list[str] | None = None) -> int:
         f_max_hz=args.f_max,
         lambda_ratio=args.lambda_ratio,
         include_scan_profile=bool(args.plot_out),
+        whiten=args.whiten,
     )
     result.update(extra_meta)
 

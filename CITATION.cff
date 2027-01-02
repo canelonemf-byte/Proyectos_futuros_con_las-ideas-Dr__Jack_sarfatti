@@ -1,7 +1,7 @@
 cff-version: 1.2.0
 message: "Si utilizas este marco científico, modelos o scripts, por favor cítalo usando estos metadatos."
 title: "Proyecto Cuántico-Multiescala: Nanotecnología, Metamateriales, Química, Biología, Cotas Experimentales y Optimización Algorítmica"
-version: "0.4.0"
+version: "0.5.0"
 date-released: "2027-01-02"
 type: software
 authors:

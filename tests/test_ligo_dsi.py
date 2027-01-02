@@ -14,8 +14,10 @@ from fastapi.testclient import TestClient
 
 from chem_bio_meta.ligo_dsi_analyzer import (
     DEFAULT_LAMBDA_DUST,
+    analyze_multi_event_dsi,
     compute_log_periodic_spectrum,
     load_strain_from_file,
+    whiten_strain_psd,
 )
 from service.api import create_app
 
@@ -117,6 +119,46 @@ class TestLigoDsiAnalyzer(unittest.TestCase):
         metrics_resp = client.get("/metrics")
         self.assertEqual(metrics_resp.status_code, 200)
         self.assertIn('agent_swarm_runs_total{workflow="ligo_dsi_analysis"} 2', metrics_resp.text)
+    def test_whitening_and_multi_event_stouffer_endpoint(self) -> None:
+        rng = np.random.default_rng(99)
+        fs = 4096.0
+        n = 8192
+        # Ruido coloreado (1/f) + línea instrumental de 60 Hz
+        t = np.arange(n) / fs
+        raw = np.cumsum(rng.normal(0.0, 1e-3, size=n)) + 0.5 * np.sin(2.0 * np.pi * 60.0 * t)
+        whitened = whiten_strain_psd(raw, sample_rate_hz=fs, fft_length_s=1.0)
+        self.assertEqual(whitened.shape, raw.shape)
+        self.assertAlmostEqual(float(np.std(whitened)), 1.0, delta=0.1)
+
+        res_w = compute_log_periodic_spectrum(raw, sample_rate_hz=fs, whiten=True)
+        self.assertTrue(res_w["whitened"])
+        self.assertFalse(res_w["detection_5sigma"])
+
+        multi = analyze_multi_event_dsi(
+            events=[
+                {"event_name": "GW150914", "detector": "H1", "strain": raw, "sample_rate_hz": fs},
+                {"event_name": "GW150914", "detector": "L1", "strain": rng.normal(0.0, 1.0, size=n), "sample_rate_hz": fs},
+            ],
+            whiten=True,
+        )
+        self.assertEqual(multi["n_events"], 2)
+        self.assertFalse(multi["detection_5sigma"])
+        self.assertEqual(multi["distinction_verdict"], "NO_MULTI_EVENT_DSI_CONSISTENT_WITH_GR")
+
+        client = TestClient(create_app())
+        resp = client.post(
+            "/v1/ligo/analyze-multi",
+            json={
+                "events": [
+                    {"event_name": "GW_A", "detector": "H1", "strain": rng.normal(0.0, 1.0, size=2048).tolist()},
+                    {"event_name": "GW_A", "detector": "L1", "strain": rng.normal(0.0, 1.0, size=2048).tolist()},
+                ],
+                "whiten": True,
+            },
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json()["n_events"], 2)
+
 
     def test_cli_benchmark_execution(self) -> None:
         root = Path(__file__).resolve().parents[1]

@@ -8,9 +8,14 @@ import numpy as np
 from fastapi import FastAPI, HTTPException, Response
 from pydantic import BaseModel, Field
 
-from chem_bio_meta.ligo_dsi_analyzer import DEFAULT_LAMBDA_DUST, compute_log_periodic_spectrum
+from chem_bio_meta.ligo_dsi_analyzer import (
+    DEFAULT_LAMBDA_DUST,
+    analyze_multi_event_dsi,
+    compute_log_periodic_spectrum,
+)
 from chem_bio_meta.spectral_and_bounds import (
     DEFAULT_PVLAS_EPSILON_DUCCION,
+    calibrate_enz_parameters,
     drude_lorentz_metamaterial_sweep,
     evaluate_pvlas_birefringence_test,
 )
@@ -47,7 +52,24 @@ class LigoDsiRequest(BaseModel):
     f_max_hz: float = Field(default=2000.0, gt=0.0)
     lambda_ratio: float = Field(default=DEFAULT_LAMBDA_DUST, gt=1.0)
     f0_hz: float = Field(default=20.0, gt=0.0)
+    whiten: bool = Field(default=False)
     event_name: str = Field(default="custom_strain", min_length=1, max_length=128)
+
+
+class LigoEventItem(BaseModel):
+    event_name: str = Field(default="event", min_length=1, max_length=128)
+    detector: str = Field(default="H1", min_length=1, max_length=16)
+    strain: list[float] = Field(..., min_length=64, max_length=262144)
+    sample_rate_hz: float = Field(default=4096.0, gt=0.0)
+
+
+class LigoMultiEventRequest(BaseModel):
+    events: list[LigoEventItem] = Field(..., min_length=1, max_length=32)
+    f_min_hz: float = Field(default=20.0, gt=0.0)
+    f_max_hz: float = Field(default=2000.0, gt=0.0)
+    lambda_ratio: float = Field(default=DEFAULT_LAMBDA_DUST, gt=1.0)
+    f0_hz: float = Field(default=20.0, gt=0.0)
+    whiten: bool = Field(default=True)
 
 
 class PvlasBoundsRequest(BaseModel):
@@ -66,6 +88,12 @@ class MetamaterialSweepRequest(BaseModel):
     gamma_d_rad_s: float = Field(default=1.0e13, gt=0.0)
 
 
+class CalibrateEnzRequest(BaseModel):
+    target_freq_hz: float = Field(default=1.934e14, gt=0.0)
+    eps_inf: float = Field(default=2.25, gt=0.0)
+    loss_ratio: float = Field(default=0.01, gt=0.0, lt=1.0)
+
+
 def create_app(router: FallbackRouter | None = None) -> FastAPI:
     metrics = router.metrics if router is not None else MetricsRegistry()
     active_router = router or FallbackRouter(
@@ -80,10 +108,11 @@ def create_app(router: FallbackRouter | None = None) -> FastAPI:
 
     application = FastAPI(
         title="Proyecto Cuántico-Multiescala API",
-        version="0.4.0",
+        version="0.5.0",
         description=(
             "Servicio FastAPI con fallback, circuit breaker, métricas Prometheus, "
-            "enjambre multiescala, cotas PVLAS, barrido Drude-Lorentz y validación LIGO DSI (lambda=210)."
+            "enjambre multiescala, cotas PVLAS, calibración/barrido ENZ Drude-Lorentz "
+            "y validación LIGO DSI (whitening PSD + análisis multi-evento)."
         ),
     )
     application.state.router = active_router
@@ -94,7 +123,7 @@ def create_app(router: FallbackRouter | None = None) -> FastAPI:
         breakers = {name: cb.snapshot() for name, cb in active_router.breakers.items()}
         return {
             "status": "ok",
-            "version": "0.4.0",
+            "version": "0.5.0",
             "quantum_backend_mode": os.getenv("QUANTUM_BACKEND_MODE", "simulator"),
             "providers": breakers,
         }
@@ -141,9 +170,34 @@ def create_app(router: FallbackRouter | None = None) -> FastAPI:
                 f_max_hz=req.f_max_hz,
                 lambda_ratio=req.lambda_ratio,
                 f0_hz=req.f0_hz,
+                whiten=req.whiten,
             )
             result["event_name"] = req.event_name
             return result
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @application.post("/v1/ligo/analyze-multi")
+    def analyze_ligo_multi(req: LigoMultiEventRequest) -> dict[str, object]:
+        metrics.inc_agent_run("ligo_multi_event_analysis")
+        try:
+            events_payload = [
+                {
+                    "event_name": ev.event_name,
+                    "detector": ev.detector,
+                    "strain": np.asarray(ev.strain, dtype=np.float64),
+                    "sample_rate_hz": ev.sample_rate_hz,
+                }
+                for ev in req.events
+            ]
+            return analyze_multi_event_dsi(
+                events=events_payload,
+                f_min_hz=req.f_min_hz,
+                f_max_hz=req.f_max_hz,
+                lambda_ratio=req.lambda_ratio,
+                f0_hz=req.f0_hz,
+                whiten=req.whiten,
+            )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -172,6 +226,18 @@ def create_app(router: FallbackRouter | None = None) -> FastAPI:
                 eps_inf=req.eps_inf,
                 omega_p_rad_s=req.omega_p_rad_s,
                 gamma_d_rad_s=req.gamma_d_rad_s,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @application.post("/v1/metamaterials/calibrate-enz")
+    def calibrate_enz(req: CalibrateEnzRequest) -> dict[str, object]:
+        metrics.inc_agent_run("metamaterial_calibrate_enz")
+        try:
+            return calibrate_enz_parameters(
+                target_freq_hz=req.target_freq_hz,
+                eps_inf=req.eps_inf,
+                loss_ratio=req.loss_ratio,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
